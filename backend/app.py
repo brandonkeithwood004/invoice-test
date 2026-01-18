@@ -9,7 +9,8 @@ import pytesseract
 from PIL import Image
 from openpyxl import Workbook, load_workbook
 
-# Optional (only used if LLM_MODE=openai)
+import pdfplumber
+
 try:
     from openai import OpenAI
 except Exception:
@@ -24,12 +25,10 @@ UPLOAD_FOLDER.mkdir(exist_ok=True)
 
 DB_PATH = Path("database.xlsx")
 
-# Windows: point pytesseract at the installed exe (adjust if needed)
 pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
 LLM_MODE = os.getenv("LLM_MODE", "mock").strip().lower()  # mock | openai
 
-# Only create OpenAI client if needed
 client = None
 if LLM_MODE == "openai":
     if OpenAI is None:
@@ -40,12 +39,36 @@ if LLM_MODE == "openai":
     client = OpenAI(api_key=api_key)
 
 
-# ---------------- OCR ----------------
+# ---------------- OCR / PDF TEXT ----------------
 def image_to_text(path: Path) -> str:
     img = Image.open(path)
     if img.mode != "RGB":
         img = img.convert("RGB")
     return pytesseract.image_to_string(img).strip()
+
+
+def pdf_to_text(path: Path) -> str:
+    """
+    Extract text from a TEXT-BASED PDF.
+    If the PDF is scanned/image-only, this may return empty string.
+    """
+    parts = []
+    with pdfplumber.open(path) as pdf:
+        for page in pdf.pages:
+            t = page.extract_text() or ""
+            if t.strip():
+                parts.append(t)
+    return "\n\n".join(parts).strip()
+
+
+def file_to_text(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext == ".pdf":
+        return pdf_to_text(path)
+    return image_to_text(path)
+
+
+ALLOWED_EXTS = [".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"]
 
 
 # ---------------- LLM Extraction ----------------
@@ -65,9 +88,9 @@ def _base_schema() -> dict:
             "TotalDue": None,
             "Currency": "USD",
             "PaymentTerms": None,
-            "VendorName": None
+            "VendorName": None,
         },
-        "salesOrderDetails": []
+        "salesOrderDetails": [],
     }
 
 
@@ -77,22 +100,24 @@ def mock_extract_invoice(raw_text: str) -> dict:
     Returns consistent structured data + a couple line items.
     """
     data = _base_schema()
-    data["salesOrderHeader"].update({
-        "SalesOrderNumber": f"SO-{datetime.now().strftime('%Y%m%d%H%M%S')}",
-        "OrderDate": datetime.now().strftime("%Y-%m-%d"),
-        "DueDate": None,
-        "ShipDate": None,
-        "CustomerName": "Contoso Retail",
-        "BillToAddress": "123 Main St, Dallas, TX 75201",
-        "ShipToAddress": "123 Main St, Dallas, TX 75201",
-        "SubTotal": 199.98,
-        "TaxAmt": 16.50,
-        "Freight": 7.99,
-        "TotalDue": 224.47,
-        "Currency": "USD",
-        "PaymentTerms": "NET 30",
-        "VendorName": "Fabrikam Supplies"
-    })
+    data["salesOrderHeader"].update(
+        {
+            "SalesOrderNumber": f"SO-{datetime.now().strftime('%Y%m%d%H%M%S')}",
+            "OrderDate": datetime.now().strftime("%Y-%m-%d"),
+            "DueDate": None,
+            "ShipDate": None,
+            "CustomerName": "Contoso Retail",
+            "BillToAddress": "123 Main St, Dallas, TX 75201",
+            "ShipToAddress": "123 Main St, Dallas, TX 75201",
+            "SubTotal": 199.98,
+            "TaxAmt": 16.50,
+            "Freight": 7.99,
+            "TotalDue": 224.47,
+            "Currency": "USD",
+            "PaymentTerms": "NET 30",
+            "VendorName": "Fabrikam Supplies",
+        }
+    )
 
     data["salesOrderDetails"] = [
         {
@@ -102,7 +127,7 @@ def mock_extract_invoice(raw_text: str) -> dict:
             "OrderQty": 2,
             "UnitPrice": 49.99,
             "UnitPriceDiscount": 0.0,
-            "LineTotal": 99.98
+            "LineTotal": 99.98,
         },
         {
             "LineNumber": 2,
@@ -111,8 +136,8 @@ def mock_extract_invoice(raw_text: str) -> dict:
             "OrderQty": 1,
             "UnitPrice": 100.00,
             "UnitPriceDiscount": 0.0,
-            "LineTotal": 100.00
-        }
+            "LineTotal": 100.00,
+        },
     ]
     return data
 
@@ -139,7 +164,7 @@ Bill To -> BillToAddress
 Ship To -> ShipToAddress
 Subtotal/Tax/Shipping/Total -> SubTotal/TaxAmt/Freight/TotalDue
 
-OCR TEXT:
+TEXT:
 \"\"\"{raw_text[:12000]}\"\"\"
 """.strip()
 
@@ -168,15 +193,32 @@ DETAIL_SHEET = "SalesOrderDetail"
 
 # EXACT columns you specified
 HEADER_COLUMNS = [
-    "SalesOrderNumber", "OrderDate", "DueDate", "ShipDate",
-    "CustomerName", "BillToAddress", "ShipToAddress",
-    "SubTotal", "TaxAmt", "Freight", "TotalDue",
-    "Currency", "PaymentTerms", "VendorName", "SourceFile"
+    "SalesOrderNumber",
+    "OrderDate",
+    "DueDate",
+    "ShipDate",
+    "CustomerName",
+    "BillToAddress",
+    "ShipToAddress",
+    "SubTotal",
+    "TaxAmt",
+    "Freight",
+    "TotalDue",
+    "Currency",
+    "PaymentTerms",
+    "VendorName",
+    "SourceFile",
 ]
 
 DETAIL_COLUMNS = [
-    "SalesOrderNumber", "LineNumber", "ProductName", "ProductNumber",
-    "OrderQty", "UnitPrice", "UnitPriceDiscount", "LineTotal"
+    "SalesOrderNumber",
+    "LineNumber",
+    "ProductName",
+    "ProductNumber",
+    "OrderQty",
+    "UnitPrice",
+    "UnitPriceDiscount",
+    "LineTotal",
 ]
 
 
@@ -246,7 +288,6 @@ def append_to_db(extracted: dict, source_filename: str):
 
     sales_order_number = h.get("SalesOrderNumber")
     if not sales_order_number:
-        # Make sure we have one so detail rows can link back
         sales_order_number = f"SO-{datetime.now().strftime('%Y%m%d%H%M%S')}"
         h["SalesOrderNumber"] = sales_order_number
 
@@ -302,11 +343,13 @@ def upload():
     save_path = UPLOAD_FOLDER / file.filename
     file.save(save_path)
 
-    return jsonify({
-        "message": "Uploaded successfully",
-        "filename": file.filename,
-        "size_bytes": save_path.stat().st_size
-    })
+    return jsonify(
+        {
+            "message": "Uploaded successfully",
+            "filename": file.filename,
+            "size_bytes": save_path.stat().st_size,
+        }
+    )
 
 
 @app.get("/api/extract/<path:filename>")
@@ -316,18 +359,29 @@ def extract(filename):
         return jsonify({"error": "File not found"}), 404
 
     ext = file_path.suffix.lower()
-    if ext not in [".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"]:
-        return jsonify({"error": f"Unsupported file type: {ext}. Use PNG/JPG for now."}), 400
+    if ext not in ALLOWED_EXTS:
+        return jsonify({"error": f"Unsupported file type: {ext}. Use PDF or image files."}), 400
 
     try:
-        raw_text = image_to_text(file_path)
+        raw_text = file_to_text(file_path)
+
+        if not raw_text:
+            return jsonify(
+                {
+                    "error": "No text extracted",
+                    "detail": "This PDF may be scanned (image-only). Convert to PNG/JPG or add pdf->image OCR support.",
+                }
+            ), 400
+
         extracted = llm_extract_invoice(raw_text)
-        return jsonify({
-            "filename": filename,
-            "llm_mode": LLM_MODE,
-            "preview_text": raw_text[:1200],
-            "extracted": extracted
-        })
+        return jsonify(
+            {
+                "filename": filename,
+                "llm_mode": LLM_MODE,
+                "preview_text": raw_text[:1200],
+                "extracted": extracted,
+            }
+        )
     except Exception as e:
         return jsonify({"error": "Extraction failed", "detail": str(e)}), 400
 
@@ -341,17 +395,17 @@ def save_payload():
       "filename": "...",
       "extracted": { "salesOrderHeader": {...}, "salesOrderDetails": [...] }
     }
-
-    This version returns GOOD error messages for debugging 400s.
     """
     body = request.get_json(silent=True)
 
     if not body:
-        return jsonify({
-            "error": "No JSON body received by Flask",
-            "hint": "Send Content-Type: application/json and a valid JSON body",
-            "content_type": request.headers.get("Content-Type"),
-        }), 400
+        return jsonify(
+            {
+                "error": "No JSON body received by Flask",
+                "hint": "Send Content-Type: application/json and a valid JSON body",
+                "content_type": request.headers.get("Content-Type"),
+            }
+        ), 400
 
     filename = body.get("filename")
     extracted = body.get("extracted")
@@ -367,11 +421,13 @@ def save_payload():
 
     try:
         append_to_db(extracted, filename)
-        return jsonify({
-            "message": "Saved to Excel",
-            "db_file": str(DB_PATH),
-            "salesOrderNumber": extracted.get("salesOrderHeader", {}).get("SalesOrderNumber")
-        })
+        return jsonify(
+            {
+                "message": "Saved to Excel",
+                "db_file": str(DB_PATH),
+                "salesOrderNumber": extracted.get("salesOrderHeader", {}).get("SalesOrderNumber"),
+            }
+        )
     except Exception as e:
         return jsonify({"error": "Excel write failed", "detail": str(e)}), 400
 
@@ -386,18 +442,29 @@ def save(filename):
         return jsonify({"error": "File not found"}), 404
 
     ext = file_path.suffix.lower()
-    if ext not in [".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"]:
-        return jsonify({"error": f"Unsupported file type: {ext}. Use PNG/JPG for now."}), 400
+    if ext not in ALLOWED_EXTS:
+        return jsonify({"error": f"Unsupported file type: {ext}. Use PDF or image files."}), 400
 
     try:
-        raw_text = image_to_text(file_path)
+        raw_text = file_to_text(file_path)
+
+        if not raw_text:
+            return jsonify(
+                {
+                    "error": "No text extracted",
+                    "detail": "This PDF may be scanned (image-only). Convert to PNG/JPG or add pdf->image OCR support.",
+                }
+            ), 400
+
         extracted = llm_extract_invoice(raw_text)
         append_to_db(extracted, filename)
-        return jsonify({
-            "message": "Saved to Excel",
-            "db_file": str(DB_PATH),
-            "salesOrderNumber": extracted.get("salesOrderHeader", {}).get("SalesOrderNumber")
-        })
+        return jsonify(
+            {
+                "message": "Saved to Excel",
+                "db_file": str(DB_PATH),
+                "salesOrderNumber": extracted.get("salesOrderHeader", {}).get("SalesOrderNumber"),
+            }
+        )
     except Exception as e:
         return jsonify({"error": "Save failed", "detail": str(e)}), 400
 

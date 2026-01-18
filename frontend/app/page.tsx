@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, useRef } from "react";
 
 type SalesOrderHeader = {
   SalesOrderNumber: string | null;
@@ -29,7 +29,7 @@ type SalesOrderDetail = {
   LineTotal: number | null;
 };
 
-const FLASK_BASE = "http://localhost:5000"; // direct-to-backend avoids Next upload proxy issues
+const FLASK_BASE = "http://localhost:5000"; 
 
 export default function Home() {
   const [file, setFile] = useState<File | null>(null);
@@ -38,14 +38,47 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [llmMode, setLlmMode] = useState<string | null>(null);
 
-  // Before
+  
   const [rawPreview, setRawPreview] = useState<string>("(OCR preview will show here)");
 
-  // After
+ 
   const [header, setHeader] = useState<SalesOrderHeader | null>(null);
   const [details, setDetails] = useState<SalesOrderDetail[]>([]);
 
   const canExtract = useMemo(() => Boolean(uploadedFilename && !loading), [uploadedFilename, loading]);
+
+ 
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+ 
+  const btnStyle = (variant: "primary" | "secondary" = "primary", disabled = false) => {
+    const base: React.CSSProperties = {
+      padding: "10px 14px",
+      borderRadius: 10,
+      fontWeight: 600,
+      border: "1px solid",
+      cursor: disabled ? "not-allowed" : "pointer",
+      opacity: disabled ? 0.6 : 1,
+      boxShadow: disabled ? "none" : "0 1px 2px rgba(0,0,0,0.08)",
+      transition: "transform 0.05s ease, box-shadow 0.15s ease, opacity 0.15s ease",
+    };
+
+    if (variant === "primary") {
+      return {
+        ...base,
+        background: disabled ? "#9ca3af" : "#111827",
+        color: "#fff",
+        borderColor: "transparent",
+      };
+    }
+
+    return {
+      ...base,
+      background: "#fff",
+      color: "#111827",
+      borderColor: "#d1d5db",
+    };
+  };
 
   async function handleUpload() {
     if (!file) return;
@@ -53,10 +86,9 @@ export default function Home() {
     setLoading(true);
     try {
       const fd = new FormData();
-      // MUST be "file" because Flask expects request.files["file"]
+     
       fd.append("file", file, file.name);
 
-      // Upload directly to Flask (reliable). You already have CORS enabled in Flask.
       const resp = await fetch(`${FLASK_BASE}/api/upload`, {
         method: "POST",
         body: fd,
@@ -78,7 +110,7 @@ export default function Home() {
 
     setLoading(true);
     try {
-      // Call Flask extract directly (simple + consistent)
+   
       const resp = await fetch(`${FLASK_BASE}/api/extract/${encodeURIComponent(uploadedFilename)}`);
       const data = await resp.json();
 
@@ -86,7 +118,7 @@ export default function Home() {
 
       setLlmMode(data.llm_mode ?? data.mode ?? "unknown");
 
-      // Support multiple backend field names:
+      
       setRawPreview(
         data.preview_text ??
           data.ocr_preview ??
@@ -117,8 +149,7 @@ export default function Home() {
         },
       };
 
-      // Keep save going through Next proxy you already fixed (pages/api/save.ts)
-      // If you prefer direct-to-Flask, change to: `${FLASK_BASE}/api/save`
+
       const resp = await fetch("/api/save", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -172,24 +203,43 @@ export default function Home() {
 
   return (
     <main style={{ maxWidth: 1100, margin: "32px auto", padding: 16, fontFamily: "system-ui" }}>
-      <h1 style={{ fontSize: 28, marginBottom: 8 }}>Invoice Extractor (Mock LLM Demo)</h1>
-      <p style={{ marginTop: 0, color: "#555" }}>
-        Upload → OCR → structured extraction → edit fields → save to Excel (LLM mode: {llmMode ?? "—"})
-      </p>
+      <h1 style={{ fontSize: 28, marginBottom: 8 }}>Invoice Extractor </h1>
+     
 
       <section style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 16, flexWrap: "wrap" }}>
+        {/* Hidden input (same behavior, just not ugly) */}
         <input
+          ref={fileInputRef}
           type="file"
           accept=".png,.jpg,.jpeg,.bmp,.tif,.tiff"
           onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+          style={{ display: "none" }}
         />
-        <button onClick={handleUpload} disabled={!file || loading}>
+
+        {/* Button that triggers file picker */}
+        <button
+          type="button"
+          style={btnStyle("secondary", loading)}
+          disabled={loading}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          Choose file
+        </button>
+
+        {/* Show chosen file name */}
+        <span style={{ color: file ? "#111" : "#666", fontSize: 14 }}>
+          {file ? file.name : "No file selected"}
+        </span>
+
+        <button onClick={handleUpload} disabled={!file || loading} style={btnStyle("primary", !file || loading)}>
           {loading ? "Working..." : "Upload"}
         </button>
-        <button onClick={handleExtract} disabled={!canExtract}>
+
+        <button onClick={handleExtract} disabled={!canExtract} style={btnStyle("primary", !canExtract)}>
           {loading ? "Working..." : "Extract"}
         </button>
-        <button onClick={handleSave} disabled={!header || loading}>
+
+        <button onClick={handleSave} disabled={!header || loading} style={btnStyle("secondary", !header || loading)}>
           {loading ? "Working..." : "Save to Excel"}
         </button>
 
